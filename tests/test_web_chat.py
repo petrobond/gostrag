@@ -2,6 +2,8 @@ import asyncio
 
 from web_support import FakeAskService, build_app, csrf_token, login
 
+from app.web.chat import INVALID_ANSWER_TEXT
+
 
 def _auth_headers(client):
     return {"X-CSRF-Token": csrf_token(client)}
@@ -160,6 +162,67 @@ def test_refusal_is_stored_and_rendered(monkeypatch):
     page = client.get(f"/chat/{payload['conversation_id']}")
     assert page.status_code == 200
     assert "нет ответа" in page.text
+
+
+def test_existing_raw_json_is_not_rendered(monkeypatch):
+    client, store, _ = build_app(monkeypatch)
+    user = store.add_user("user@example.ru")
+    login(client, "user@example.ru")
+    conversation = asyncio.run(store.create_conversation(user["id"], "Повреждённый ответ"))
+    asyncio.run(
+        store.add_message(
+            conversation["id"],
+            "assistant",
+            '{"answer": "сырой json", "citations": []}',
+            citations_json=[
+                {
+                    "gost": "ГОСТ Р 71476—2024",
+                    "clause": "3.1",
+                    "page": 5,
+                    "quote": "НЕ ПОКАЗЫВАТЬ",
+                }
+            ],
+        )
+    )
+
+    page = client.get(f"/chat/{conversation['id']}")
+    assert page.status_code == 200
+    assert '{"answer"' not in page.text
+    assert INVALID_ANSWER_TEXT in page.text
+    assert "НЕ ПОКАЗЫВАТЬ" not in page.text
+
+
+def test_format_error_is_friendly_and_not_stored(monkeypatch):
+    service = FakeAskService(format_error=True)
+    client, store, _ = build_app(monkeypatch, service=service)
+    store.add_user("user@example.ru")
+    login(client, "user@example.ru")
+
+    response = client.post(
+        "/api/web/ask",
+        json={"question": "Что такое ИИ?"},
+        headers={"X-CSRF-Token": csrf_token(client)},
+    )
+    assert response.status_code == 502
+    assert service.calls == [("Что такое ИИ?", None)]
+    assert all(message["role"] != "assistant" for message in store.messages.values())
+
+    htmx = client.post(
+        "/web/ask",
+        data={"question": "Что такое ИИ?", "csrf_token": csrf_token(client)},
+        headers={"HX-Request": "true", "X-CSRF-Token": csrf_token(client)},
+    )
+    assert htmx.status_code == 200
+    assert "Не удалось сформировать корректный ответ" in htmx.text
+    assert '{"answer"' not in htmx.text
+
+
+def test_public_api_format_error_returns_502(monkeypatch):
+    service = FakeAskService(format_error=True)
+    client, _, _ = build_app(monkeypatch, service=service)
+    response = client.post("/api/ask", json={"question": "Что такое ИИ?"})
+    assert response.status_code == 502
+    assert response.json()["detail"] == "answer is unavailable"
 
 
 def test_htmx_ask_returns_thread_and_conversation_list(monkeypatch):

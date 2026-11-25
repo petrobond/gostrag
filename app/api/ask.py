@@ -5,6 +5,8 @@ from dataclasses import asdict
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.rag.generator import AnswerFormatError
+
 router = APIRouter()
 
 
@@ -18,7 +20,10 @@ async def ask(payload: AskRequest, request: Request) -> dict:
     service = getattr(request.app.state, "service", None)
     if service is None:
         raise HTTPException(status_code=503, detail="index is not ready")
-    result = await service.ask(payload.question, top_k=payload.top_k)
+    try:
+        result = await service.ask(payload.question, top_k=payload.top_k)
+    except AnswerFormatError as exc:
+        raise HTTPException(status_code=502, detail="answer is unavailable") from exc
     return {
         "answer": result.answer.answer,
         "citations": [asdict(citation) for citation in result.answer.citations],

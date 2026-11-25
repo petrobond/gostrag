@@ -7,9 +7,11 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
+from app.rag.generator import looks_like_raw_json
 from app.web.auth import require_user_page, verify_csrf
 from app.web.chat import (
     DEFAULT_TITLE,
+    INVALID_ANSWER_TEXT,
     ConversationNotFound,
     ServiceUnavailable,
     ask_and_store,
@@ -26,6 +28,7 @@ router = APIRouter()
 
 BUSY = "Сервис ответов перегружен. Попробуйте ещё раз через минуту."
 UNAVAILABLE = "Сервис ответов недоступен. Попробуйте ещё раз."
+INVALID_ANSWER = "Не удалось сформировать корректный ответ. Попробуйте ещё раз."
 RATE_LIMITED = "Слишком много вопросов. Подождите немного."
 
 
@@ -47,6 +50,12 @@ async def _context(request: Request, user: dict, conversation_id: str | None = N
         messages = await store.list_messages(conversation["id"])
         s3 = getattr(request.app.state, "s3", None)
         for message in messages:
+            if message.get("role") == "assistant" and looks_like_raw_json(
+                message.get("content")
+            ):
+                message["content"] = INVALID_ANSWER_TEXT
+                message["citations"] = []
+                continue
             message["citations"] = citations_with_links(
                 parse_citations(message.get("citations_json")), s3
             )
@@ -167,8 +176,9 @@ async def chat_ask(request: Request):
         )
     except ConversationNotFound:
         return render(request, "errors/404.html", status_code=404, user=user)
-    except ServiceUnavailable:
-        return await _failed(request, user, conversation_id, question, UNAVAILABLE, 200 if htmx else 502, htmx)
+    except ServiceUnavailable as exc:
+        message = INVALID_ANSWER if exc.reason == "answer_format" else UNAVAILABLE
+        return await _failed(request, user, conversation_id, question, message, 200 if htmx else 502, htmx)
     except HTTPException as exc:
         if exc.status_code == 429:
             return await _failed(request, user, conversation_id, question, RATE_LIMITED, 200 if htmx else 429, htmx)

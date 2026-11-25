@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import create_app
-from app.rag.generator import Answer, Citation
+from app.rag.generator import Answer, AnswerFormatError, Citation
 from app.rag.retriever import RetrievedChunk
 from app.web.security import hash_password
 
@@ -318,15 +318,19 @@ class FakeAskService:
         *,
         refused: bool = False,
         fail: bool = False,
+        format_error: bool = False,
         answer_text: str = "Ответ по стандарту.",
     ) -> None:
         self.refused = refused
         self.fail = fail
+        self.format_error = format_error
         self.answer_text = answer_text
         self.calls: list[tuple[str, int | None]] = []
 
     async def ask(self, question: str, top_k: int | None = None):
         self.calls.append((question, top_k))
+        if self.format_error:
+            raise AnswerFormatError("truncated_or_invalid_json")
         if self.fail:
             raise RuntimeError("llm down")
         citation = Citation(

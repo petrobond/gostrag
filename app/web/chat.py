@@ -10,10 +10,16 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.rag.generator import AnswerFormatError, looks_like_raw_json
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TITLE = "Новый диалог"
 MAX_QUESTION = 1000
+INVALID_ANSWER_TEXT = (
+    "Предыдущий ответ был повреждён при генерации. "
+    "Пожалуйста, задайте вопрос ещё раз."
+)
 
 
 class ConversationNotFound(Exception):
@@ -23,9 +29,19 @@ class ConversationNotFound(Exception):
 class ServiceUnavailable(Exception):
     """Raised when the RAG service is missing or failed."""
 
+    def __init__(self, message: str = "answer unavailable", *, reason: str = "unavailable") -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 def clean_question(value: Any) -> str:
     return " ".join(str(value or "").split())
+
+
+def safe_message_content(content: Any) -> str:
+    """Never render service JSON from a malformed LLM answer."""
+    text = str(content or "")
+    return INVALID_ANSWER_TEXT if looks_like_raw_json(text) else text
 
 
 def conversation_title(question: str) -> str:
@@ -73,11 +89,17 @@ def serialize_conversation(conversation: dict) -> dict:
 
 
 def serialize_message(message: dict, s3=None) -> dict:
-    citations = citations_with_links(parse_citations(message.get("citations_json")), s3)
+    raw_content = str(message.get("content") or "")
+    invalid = message.get("role") == "assistant" and looks_like_raw_json(raw_content)
+    citations = (
+        []
+        if invalid
+        else citations_with_links(parse_citations(message.get("citations_json")), s3)
+    )
     return {
         "id": str(message["id"]),
         "role": message["role"],
-        "content": message["content"],
+        "content": INVALID_ANSWER_TEXT if invalid else raw_content,
         "citations": citations,
         "refused": bool(message.get("refused")),
         "latency_ms": message.get("latency_ms"),
@@ -137,7 +159,10 @@ async def ask_and_store(
                 timeout=state.settings.request_timeout_sec + 30,
             )
         except TimeoutError as exc:
-            raise ServiceUnavailable("answer timed out") from exc
+            raise ServiceUnavailable("answer timed out", reason="timeout") from exc
+        except AnswerFormatError as exc:
+            logger.warning("web answer format failed: %s", exc.reason)
+            raise ServiceUnavailable("answer format failed", reason="answer_format") from exc
         except Exception as exc:  # noqa: BLE001 - UI shows a retry, process stays alive
             logger.warning("web ask failed: %s", exc.__class__.__name__)
             raise ServiceUnavailable("answer failed") from exc

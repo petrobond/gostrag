@@ -20,6 +20,7 @@ from app.config import get_settings  # noqa: E402
 from app.guard.rate_limit import SlidingWindowLimiter  # noqa: E402
 from app.kb.formatting import format_outline
 from app.kb.kb import KnowledgeBase  # noqa: E402
+from app.rag.generator import AnswerFormatError, looks_like_raw_json  # noqa: E402
 from app.rag.service import AskService  # noqa: E402
 from app.storage.s3 import S3Store  # noqa: E402
 from app.storage.usage import UsageStore  # noqa: E402
@@ -83,6 +84,8 @@ def format_answer(result) -> str:
         if answer.missing:
             text += "\nНе хватает: " + ", ".join(answer.missing)
         return html.escape(text)
+    if looks_like_raw_json(answer.answer):
+        return html.escape("Не удалось сформировать корректный ответ. Попробуйте ещё раз.")
     text = html.escape(answer.answer.strip())
     if answer.citations:
         lines = ["", "Источники:"]
@@ -385,6 +388,8 @@ async def handle_question(message: Message, question: str) -> None:
             except Exception:  # noqa: BLE001 - usage must not break answers
                 pass
         text = format_answer(result)
+    except AnswerFormatError:
+        text = html.escape("Не удалось сформировать корректный ответ. Попробуйте ещё раз.")
     except Exception as exc:  # noqa: BLE001
         text = html.escape(f"Ошибка при обработке вопроса: {exc.__class__.__name__}")
     parts = split_message(text)
