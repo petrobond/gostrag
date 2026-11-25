@@ -52,6 +52,8 @@ curl -s http://localhost:8000/health
 | Вопросов в день | 50 | `DAILY_QUESTIONS_PER_USER` |
 | Токенов в день (глобально) | 2 000 000 | `DAILY_TOKENS_GLOBAL` |
 | Top-K | 6 | `MAX_TOP_K` |
+| Токенов на ответ | 3200 | `ANSWER_MAX_TOKENS` |
+| Токенов на repair | 2000 | `ANSWER_REPAIR_MAX_TOKENS` |
 | Таймаут | 90 с | `REQUEST_TIMEOUT_SEC` |
 
 ## 6. Резервное копирование
@@ -75,6 +77,7 @@ curl -s http://localhost:8000/health
 | 429 | 1 поток занят | очередь, retry, DeepSeek |
 | 413 | промпт больше контекста | уменьшить top-K |
 | Пустые ответы | индекс не готов | проверить `/health`, переиндексировать |
+| `answer_format_invalid` в логах | GigaChat вернул обрезанный/невалидный JSON | проверить `ANSWER_MAX_TOKENS`/`ANSWER_REPAIR_MAX_TOKENS`; повторить вопрос |
 
 ## 9. VPS: очистка 2026-11-13
 

@@ -15,7 +15,7 @@
 | `compliance_matrix.md` | Итоговая матрица | все |
 | `operations.md` | Эксплуатация | — |
 
-## Веб-интерфейс (v3.3.0)
+## Веб-интерфейс (v3.4.1)
 
 - `web.md` — архитектура, маршруты, безопасность, эксплуатация.
 - `adr/001-web-ui-auth.md` — ADR: варианты A/B/C, auth, TLS.
@@ -31,6 +31,7 @@
 - `plans/10-plan-v3.3.1-rag-answers.md` — короткие ГОСТы и инвентарь v3.3.1.
 - `plans/11-plan-v3.3.3-adaptive-retrieval.md` — adaptive retrieval и термины v3.3.3.
 - `plans/12-plan-v3.4.0-web-tools.md` — веб-инструменты и команды v3.4.0.
+- `implementation_plan.md` — JSON-валидация и meta/help v3.4.1.
 
 ## Ограничения
 
