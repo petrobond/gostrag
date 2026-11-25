@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 
 from app.llm.chain import LLMChain, classify
-from app.rag.prompts import SYSTEM_PROMPT, USER_TEMPLATE, format_documents
+from app.rag.prompts import REPAIR_INSTRUCTION, SYSTEM_PROMPT, USER_TEMPLATE, format_documents
+
+log = logging.getLogger(__name__)
 
 JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
+RAW_JSON_ANSWER_RE = re.compile(
+    r'^\s*\{\s*["\']?(?:answer|refused|confidence|general_knowledge)["\']?\s*:',
+    re.IGNORECASE,
+)
 WS_RE = re.compile(r"\s+")
 CLAUSE_IN_TEXT_RE = re.compile(r"(\d+(?:\.\d+){1,4})")
 APPENDIX_CLAUSE_IN_TEXT_RE = re.compile(r"\b([A-ZА-ЯЁ]\.\d+(?:\.\d+)*)\b")
@@ -88,6 +95,29 @@ class Answer:
     raw: str = ""
 
 
+class AnswerFormatError(RuntimeError):
+    """The model returned a payload that must not be shown to a user."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        model: str = "",
+        provider: str = "",
+        raw_length: int = 0,
+    ) -> None:
+        super().__init__(f"invalid answer payload: {reason}")
+        self.reason = reason
+        self.model = model
+        self.provider = provider
+        self.raw_length = raw_length
+
+
+def looks_like_raw_json(text: str) -> bool:
+    """Detect service JSON accidentally placed in the user-visible answer."""
+    return bool(RAW_JSON_ANSWER_RE.match((text or "").strip()))
+
+
 def _parse_json(text: str) -> dict:
     cleaned = text.strip()
     if cleaned.startswith("```"):
@@ -112,9 +142,103 @@ def _parse_json(text: str) -> dict:
     return {}
 
 
+def _as_bool(value: object, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "да"}:
+            return True
+        if normalized in {"false", "0", "no", "нет"}:
+            return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _as_float(value: object, default: float = 0.0) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _validated_payload(text: str) -> dict | None:
+    data = _parse_json(text)
+    if not isinstance(data, dict) or not data:
+        return None
+    answer = data.get("answer")
+    if not isinstance(answer, str) or not answer.strip() or looks_like_raw_json(answer):
+        return None
+    citations = data.get("citations", [])
+    if citations is None:
+        citations = []
+    if not isinstance(citations, list) or any(
+        not isinstance(item, dict) for item in citations
+    ):
+        return None
+    for item in citations:
+        try:
+            item["page"] = int(item.get("page", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+    missing = data.get("missing", [])
+    if missing is None:
+        missing = []
+    if isinstance(missing, str):
+        missing = [missing]
+    if not isinstance(missing, list):
+        return None
+    data["answer"] = answer
+    data["citations"] = citations
+    data["confidence"] = _as_float(data.get("confidence"), 0.0)
+    data["refused"] = _as_bool(data.get("refused"), False)
+    data["general_knowledge"] = _as_bool(data.get("general_knowledge"), False)
+    data["missing"] = [str(item) for item in missing]
+    return data
+
+
+def _invalid_reason(text: str) -> str:
+    if not (text or "").strip():
+        return "empty_response"
+    data = _parse_json(text)
+    if not data:
+        return "truncated_or_invalid_json"
+    answer = data.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return "empty_answer"
+    if looks_like_raw_json(answer):
+        return "embedded_json"
+    return "schema"
+
+
 class Generator:
     def __init__(self, chain: LLMChain) -> None:
         self.chain = chain
+
+    def _max_tokens(self, complexity: str) -> int:
+        settings = getattr(self.chain, "settings", None)
+        configured = int(getattr(settings, "answer_max_tokens", 3200) or 3200)
+        if complexity == "simple":
+            return min(configured, 2600)
+        if complexity == "medium":
+            return min(configured, 3000)
+        return configured
+
+    def _repair_max_tokens(self) -> int:
+        settings = getattr(self.chain, "settings", None)
+        return int(getattr(settings, "answer_repair_max_tokens", 2000) or 2000)
+
+    @staticmethod
+    def _repair_messages(
+        messages: list[dict],
+        invalid_text: str,
+    ) -> list[dict]:
+        return [
+            *messages,
+            {"role": "assistant", "content": (invalid_text or "")[:8000]},
+            {"role": "user", "content": REPAIR_INSTRUCTION},
+        ]
 
     async def generate(self, question: str, chunks: list[dict]) -> Answer:
         messages = [
@@ -126,8 +250,43 @@ class Generator:
                 ),
             },
         ]
-        result = await self.chain.chat(messages, complexity=classify(question))
-        data = _parse_json(result.content)
+        complexity = classify(question)
+        result = await self.chain.chat(
+            messages,
+            complexity=complexity,
+            max_tokens=self._max_tokens(complexity),
+        )
+        data = _validated_payload(result.content)
+        if data is None:
+            log.warning(
+                "answer_format_invalid reason=%s model=%s provider=%s raw_length=%s attempt=1",
+                _invalid_reason(result.content),
+                result.model,
+                result.provider,
+                len(result.content),
+            )
+            result = await self.chain.chat(
+                self._repair_messages(messages, result.content),
+                complexity=complexity,
+                max_tokens=self._repair_max_tokens(),
+                temperature=0.0,
+            )
+            data = _validated_payload(result.content)
+        if data is None:
+            reason = _invalid_reason(result.content)
+            log.warning(
+                "answer_format_invalid reason=%s model=%s provider=%s raw_length=%s attempt=2",
+                reason,
+                result.model,
+                result.provider,
+                len(result.content),
+            )
+            raise AnswerFormatError(
+                reason,
+                model=result.model,
+                provider=result.provider,
+                raw_length=len(result.content),
+            )
 
         allowed: list[dict] = chunks
         citations: list[Citation] = []
@@ -164,11 +323,11 @@ class Generator:
             citations.append(citation)
 
         return Answer(
-            answer=str(data.get("answer", result.content)),
+            answer=str(data["answer"]),
             citations=citations,
-            confidence=float(data.get("confidence", 0.0) or 0.0),
-            refused=bool(data.get("refused", False)),
-            general_knowledge=bool(data.get("general_knowledge", False)),
+            confidence=_as_float(data.get("confidence"), 0.0),
+            refused=_as_bool(data.get("refused"), False),
+            general_knowledge=_as_bool(data.get("general_knowledge"), False),
             missing=[str(x) for x in (data.get("missing", []) or [])],
             model=result.model,
             provider=result.provider,

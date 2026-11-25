@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     hourly_questions_per_user: int = Field(default=10, alias="HOURLY_QUESTIONS_PER_USER")
     daily_tokens_global: int = Field(default=2_000_000, alias="DAILY_TOKENS_GLOBAL")
     max_top_k: int = Field(default=10, alias="MAX_TOP_K")
+    answer_max_tokens: int = Field(
+        default=3200, alias="ANSWER_MAX_TOKENS", ge=512, le=8192
+    )
+    answer_repair_max_tokens: int = Field(
+        default=2000, alias="ANSWER_REPAIR_MAX_TOKENS", ge=512, le=8192
+    )
     adaptive_retrieval_enabled: bool = Field(
         default=True, alias="ADAPTIVE_RETRIEVAL_ENABLED"
     )
@@ -116,7 +122,7 @@ class Settings(BaseSettings):
     queue_max_depth: int = Field(default=5, alias="QUEUE_MAX_DEPTH")
 
     # App
-    app_version: str = Field(default="3.4.0", alias="APP_VERSION")
+    app_version: str = Field(default="3.4.1", alias="APP_VERSION")
     ask_api_url: str = Field(default="", alias="ASK_API_URL")
     corpus_version: str = Field(default="2026.11.13-r2", alias="CORPUS_VERSION")
     data_source_dir: str = Field(default="/data/source", alias="DATA_SOURCE_DIR")
