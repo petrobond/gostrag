@@ -57,6 +57,40 @@ CORPUS_LIST_CONTEXT = (
 )
 CORPUS_LIST_VERBS = ("перечисли", "список", "перечень", "назови")
 
+META_PATTERNS = (
+    re.compile(r"\bкто\s+ты\b", re.IGNORECASE),
+    re.compile(r"\bчто\s+ты\s+(?:такое|умеешь|можешь|представляешь)\b", re.IGNORECASE),
+    re.compile(r"\bрасскажи(?:те)?\s+(?:мне\s+)?о\s+себе\b", re.IGNORECASE),
+    re.compile(r"\b(?:твои|твоих|твоим|свои|своих|своим)\s+возможност", re.IGNORECASE),
+    re.compile(
+        r"\bна\s+ч[её]м\s+(?:ты\s+)?(?:сделан|сделана|работаешь|основан|базируется)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bкакая\s+у\s+тебя\s+(?:модель|нейросет|основа)\b", re.IGNORECASE),
+    re.compile(
+        r"\bты\s+(?:сделан|сделана|работаешь|обучен|являешься|бот|человек|ии|"
+        r"искусственный\s+интеллект)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:gigachat|гигачат|rag|chromadb|chroma)\b.*"
+        r"\b(?:ты|тебя|твой|твоя|твои)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def is_meta_question(question: str) -> bool:
+    """Detect questions about the assistant itself, not about the corpus."""
+    q = " ".join((question or "").lower().split())
+    if any(marker in q for marker in INJECTION_MARKERS):
+        return False
+    if GOST_RE.search(q) or CLAUSE_RE.search(q) or TABLE_REF_RE.search(q):
+        return False
+    if is_corpus_list_question(q):
+        return False
+    return any(pattern.search(q) for pattern in META_PATTERNS)
+
 
 def is_corpus_list_question(question: str) -> bool:
     """Strict detector for "which standards are in the corpus" inventory questions."""
@@ -96,6 +130,8 @@ def classify_question(question: str) -> str:
         return "temporal"
     if is_corpus_list_question(q):
         return "corpus_list"
+    if is_meta_question(q):
+        return "meta"
     if any(marker in q for marker in ("какие", "перечисли", "этапы", "слои", "характеристики", "виды", "состав")):
         return "enumeration"
     if any(marker in q for marker in ("что такое", "дай определение", "определение", "что понимается")):

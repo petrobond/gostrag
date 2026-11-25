@@ -17,7 +17,7 @@ from app.rag.corpus_catalog import (
     build_meta_citations,
     format_corpus_standards,
 )
-from app.rag.generator import Answer, Citation, Generator
+from app.rag.generator import Answer, Citation, Generator, looks_like_raw_json
 from app.rag.query_classifier import (
     classify_question,
     extract_clause,
@@ -34,6 +34,15 @@ GENERAL_NOTE = (
     "Общие знания (вне корпуса): национальные стандарты (ГОСТ Р) применяются на добровольной "
     "основе, если иное не установлено законом (ст. 26 Федерального закона № 162-ФЗ "
     "«О стандартизации в Российской Федерации»)."
+)
+
+META_ANSWER = (
+    "Я — RAG-ассистент по российским стандартам ИИ (ГОСТ Р и ПНСТ). "
+    "Ищу требования, определения, таблицы, разделы, термины и связи в корпусе, "
+    "отвечаю с цитатами (ГОСТ, пункт, страница) и ссылками на PDF. "
+    "Технически ответы генерирует GigaChat, но опора — только корпус стандартов. "
+    "Вопросы вне корпуса не обрабатываю. "
+    "Команды и примеры — в разделе «Помощь» (/help)."
 )
 
 
@@ -99,6 +108,13 @@ class AskService:
             if corpus_answer is not None:
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 return AskResult(answer=corpus_answer, chunks=[], latency_ms=latency_ms)
+        if question_type == "meta":
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return AskResult(
+                answer=self._meta_answer(),
+                chunks=[],
+                latency_ms=latency_ms,
+            )
 
         gosts = extract_gosts(resolved_question)
         if question_type == "clause_lookup":
@@ -164,6 +180,15 @@ class AskService:
             self._attach_fallback_citation(answer, chunks)
         latency_ms = int((time.perf_counter() - started) * 1000)
         return AskResult(answer=answer, chunks=chunks, latency_ms=latency_ms)
+
+    @staticmethod
+    def _meta_answer() -> Answer:
+        return Answer(
+            answer=META_ANSWER,
+            confidence=1.0,
+            model="deterministic:meta",
+            provider="rules",
+        )
 
     def _load_corpus_documents(self) -> list[dict]:
         path = self.corpus_dir / "documents.json"
@@ -407,7 +432,13 @@ class AskService:
     @staticmethod
     def _attach_fallback_citation(answer: Answer, chunks: list[RetrievedChunk]) -> None:
         """Attach one grounded citation when the model omitted it."""
-        if answer.refused or answer.citations:
+        if (
+            answer.refused
+            or answer.citations
+            or answer.general_knowledge
+            or not answer.answer.strip()
+            or looks_like_raw_json(answer.answer)
+        ):
             return
         for chunk in chunks:
             if chunk.clause == "meta" or chunk.page <= 0:

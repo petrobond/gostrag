@@ -59,3 +59,21 @@ def test_fallback_citation_skips_refusal():
     answer = Answer(answer="Нет данных.", refused=True)
     AskService._attach_fallback_citation(answer, [retrieved("текст")])
     assert answer.citations == []
+
+
+def test_fallback_citation_skips_raw_json():
+    answer = Answer(answer='{"answer": "повреждённый ответ"}')
+    AskService._attach_fallback_citation(answer, [retrieved("текст")])
+    assert answer.citations == []
+
+
+def test_fallback_citation_skips_empty_answer():
+    answer = Answer(answer="   ")
+    AskService._attach_fallback_citation(answer, [retrieved("текст")])
+    assert answer.citations == []
+
+
+def test_fallback_citation_skips_general_knowledge():
+    answer = Answer(answer="Общие знания (вне корпуса): ...", general_knowledge=True)
+    AskService._attach_fallback_citation(answer, [retrieved("текст")])
+    assert answer.citations == []
